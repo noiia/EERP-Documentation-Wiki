@@ -9,7 +9,7 @@
 
 Field visibility was either static (`FieldDescriptor.readOnly`/`invisible`) or data-conditional
 (`states.visible`). Neither could hide a field from *some users but not others* — the only
-identity-aware gate was the whole-route permission DSL. The ask: an Odoo-style security-groups
+identity-aware gate was the whole-route permission DSL. The ask: a security-groups
 model where a field declares `groups: string[]` and a user only receives it if one of their
 resolved roles' technical name — or a role they transitively "belong to" — matches.
 

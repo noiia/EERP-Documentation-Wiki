@@ -69,7 +69,7 @@ type Invoice struct {
 
 !!! tip "Field-level visibility and gating"
     Struct tags control column mapping, not who gets to see a field over the API. To restrict a
-    column to callers in specific groups (an Odoo-style security group, e.g. hiding `salary_cents`
+    column to callers in specific groups (a security group, e.g. hiding `salary_cents`
     from everyone but `hr_manager`), pass `orm.WithFieldGroups(...)` at registration instead — see
     [ORM → API Exposure vs. Registration](../core/orm.md#api-exposure-vs-registration) and
     [ADR-014](../adrs/014-field-level-group-gating.md).

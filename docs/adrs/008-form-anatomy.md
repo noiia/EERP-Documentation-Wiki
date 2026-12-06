@@ -7,7 +7,7 @@
 
 Before this ADR, `FormRenderer` rendered every `viewType: 'form'` descriptor as one capped-width column, and layout normalization — the single place that resolves a descriptor's presentational structure — synthesized the same implicit fallback for every view type: one untitled group wrapping every field in declaration order. That fallback is what made the layout tree backward-compatible when it was introduced: a descriptor written before it existed renders unchanged.
 
-A fundamentally different default form shape was wanted — a header (picture left, big title right), two responsive columns, and a notebook of tabbed pages underneath, modeled on Odoo's form view — as the shape every entity gets **without declaring anything**. That is a much bigger change than adding a rendering option: it means the one fallback layout normalization has always produced now needs to differ **by view type**, and the new fallback needs to compose with everything already built on top of the layout tree — view extensions ([ADR-006](006-view-inheritance.md)), declarative field states, behaviors.
+A fundamentally different default form shape was wanted — a header (picture left, big title right), two responsive columns, and a notebook of tabbed pages underneath — as the shape every entity gets **without declaring anything**. That is a much bigger change than adding a rendering option: it means the one fallback layout normalization has always produced now needs to differ **by view type**, and the new fallback needs to compose with everything already built on top of the layout tree — view extensions ([ADR-006](006-view-inheritance.md)), declarative field states, behaviors.
 
 Three questions had to be answered before any code:
 

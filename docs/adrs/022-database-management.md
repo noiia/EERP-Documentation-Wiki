@@ -6,7 +6,7 @@
 ---
 
 ## Problem
-Operating this app needs an Odoo-style database manager: list/create/switch/delete the
+Operating this app needs a database manager: list/create/switch/delete the
 Postgres databases behind a deployment, and extract/restore a database (SQL + optionally its
 S3 content) as a portable archive — reachable even when nobody can log in yet (a fresh
 deployment, a locked-out admin), so it cannot ride the normal JWT session model.

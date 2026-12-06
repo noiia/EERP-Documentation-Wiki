@@ -160,6 +160,7 @@ nav:
       - Creating an Entity: developer-guide/creating-an-entity.md
       - Testing: developer-guide/testing.md
       - "Deployment & Bootstrap": developer-guide/deployment.md
+      - "Database Upgrade Tool": developer-guide/database-upgrade.md
   - ADRs:
       - Overview: adrs/index.md
       - "ADR-001: Custom ORM": adrs/001-custom-orm.md

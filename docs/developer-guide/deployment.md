@@ -265,6 +265,7 @@ If the images are private on GitHub's registry, sign in once first: `docker logi
 | renew the certificate now | `make renew-certs-prod` |
 | rotate secrets | `ROTATE=1 make bootstrap-prod` |
 | back up / restore the database | `/database/management` ([Database management](../core/database-management.md)) |
+| bring an old extract up to this release | `bin/eerp-upgrade` ([Database Upgrade Tool](database-upgrade.md)) |
 | see which build each service runs | the bottom of **Settings** ([Versioning](../core/versioning.md)) |
 
 Schema migrations run in `core-back` at boot (under a Postgres advisory lock), so an upgrade
