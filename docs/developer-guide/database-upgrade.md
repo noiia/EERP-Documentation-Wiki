@@ -37,7 +37,7 @@ Design choices:
   boot migration is cumulative, so most upgrades need nothing else, and the tool cannot drift
   from the schema code.
 - **Steps cover what the boot can't derive.** A rename, a retype, a data reshape or a removed
-  one-time backfill is a `Step` in `steps.go`. Pre steps run before the migration and post steps
+  one-time backfill is a `Step` in `internal/steps/steps.go`. Pre steps run before the migration and post steps
   after it. A step runs only for targets at or above its `Release`.
 - **Every run verifies itself.** Tables, columns, indexes, constraints, triggers and functions
   must match a fresh database. Extra objects in the upgraded copy (`trgm_*` search indexes,
@@ -47,11 +47,46 @@ Design choices:
   binary.
 - **Forward only.** An input newer than the target, or a target older than v0.108.0, is refused.
 
-## Using it
+## Code layout
+
+The tool follows a clean-architecture split, so the rules can be read and tested without a
+database: `internal/domain` (release ordering, schema diff, report, step selection),
+`internal/upgrade` (the use case, which depends only on its `Server` and `Migrator`
+interfaces), the adapters `internal/postgres` (scratch databases, `pg_restore`/`pg_dump`,
+catalog), `internal/migrator` (in-process boot, or a `-to` release built from git) and
+`internal/bundle` (the zip), the step registry `internal/steps`, and `main.go` wiring them.
+The README has the dependency diagram.
+
+## Using it in Docker (servers)
+
+The tool has its **own image** (`ghcr.io/noiia/eerp-upgrade`, built by CI like the other
+services and tagged with the release it upgrades **to**) and its **own compose file**,
+separate from the ERP's: the tool plus a scratch PostGIS server on an internal network. Nothing
+is installed on the host, and the ERP's containers and database are never involved.
+
+```bash
+mkdir -p tools/eerp-upgrade/upgrade && cp old.zip tools/eerp-upgrade/upgrade/
+docker compose -f tools/eerp-upgrade/compose.yml run --rm eerp-upgrade \
+  -in /upgrade/old.zip -out /upgrade/new.zip
+docker compose -f tools/eerp-upgrade/compose.yml down -v   # drop the scratch server and its data
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EERP_UPGRADE_TAG` | `latest` | Image tag = target release (e.g. `0.195.0`) |
+| `UPGRADE_DIR` | `./upgrade` beside `compose.yml` | Host folder mounted at `/upgrade` |
+
+The image's built-in config points at the scratch server; its fixed password is acceptable only
+because that server has no published port and holds nothing but scratch copies. `-to` is not
+available in the image (it needs `git` and Go): choose the target with `EERP_UPGRADE_TAG`. The
+output is written by the container's root user (mode `0600`): `sudo chown` it before
+downloading it.
+
+## Using it on the host
 
 Requirements: a Postgres with PostGIS (`docker compose up -d --wait db`), `pg_dump` /
 `pg_restore` **18** on `PATH`, and for `-to` also `git` and the Go toolchain, run from inside
-the EERP checkout.
+the EERP checkout. The tool checks these before touching anything and says what is wrong.
 
 ```bash
 make build-upgrade   # -> bin/eerp-upgrade, stamped with the git tag (`dev` when untagged)
@@ -70,6 +105,18 @@ bin/eerp-upgrade -config eerp-config.json -in old.zip -out new.zip -to v0.195.0
 | `-to` | Target release. Default: the tool's own version |
 | `-force` | Overwrite an existing `-out` |
 | `-debug` | Debug logging |
+
+A config copied from a container does **not** work on the host as is, because the tool runs
+outside the compose network:
+
+| Key | Container value | On the host |
+|---|---|---|
+| `db_host` | `db` (resolves only inside the compose network) | the published address, e.g. `127.0.0.1` |
+| `db_port` | the container port | the **published** host port |
+| `db_password` | — | the password the data volume was initialised with |
+| `module_root` | `/app/modules` | an EERP checkout's `core/modules` |
+
+`db_name` is never used: the tool works in its own `eerp_upgrade_*` databases only.
 
 Then restore `new.zip` through [Database Management](../core/database-management.md) like any
 extract. Its S3 objects travel inside the zip and are uploaded only by that restore.
@@ -90,7 +137,7 @@ tool") is binding:
 
 | Your change… | You must, in the same change |
 |---|---|
-| renames, drops or retypes a column or table | add a step to `steps.go` |
+| renames, drops or retypes a column or table | add a step to `internal/steps/steps.go` |
 | reshapes or moves data, or adds a constraint/unique index old rows may violate | add a step that fixes the old rows |
 | removes a one-time backfill from a module's `Migrate()` | move it into a step |
 | changes the extract zip (`dump.dump`, `manifest.json`, `s3/`, `version.json`), `dbmanage` dump/restore, the Postgres major version or the boot sequence | update the tool and its README |
@@ -99,7 +146,8 @@ tool") is binding:
 A step:
 
 ```go
-var steps = []Step{{
+// internal/steps/steps.go
+var All = []domain.Step{{
     Release: "0.196.0",  // the next expected version: the release that needs it
     Pre:     true,       // before the boot migration (a rename); false = after it (a backfill)
     Name:    "rename x to y",
@@ -124,6 +172,8 @@ v0.108.0 through `-to`, then verifies both. It needs the pg 18 client tools.
 
 - **A verification failure means a missing step.** Today's boot alone no longer reaches the
   current schema from that input. Add the step. Never loosen the diff.
+- Old releases refuse `db_password: "postgres"` at boot, so `-to` needs a real secret on the
+  scratch server.
 - An untagged build is `dev` and counts as newer than every release. For a release upgrade,
   build from that tag's checkout or pass `-to`.
 - `-to` builds a past release: expect minutes. Its background jobs start briefly, as on a
