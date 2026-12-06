@@ -182,7 +182,9 @@ about 1.4 MB of JavaScript (430 KB gzip) instead of 2.3 MB. The engine reaches t
 already loaded renders synchronously, so it never shows a Suspense fallback. `PreloadWidgets` (ERP
 layout) loads every chunk once the browser is idle. Icons follow the same rule: only the Font Awesome
 icons named in `views/icons.ts` are bundled (the whole `fas` set used to add ~950 KB to every page);
-module tile icons (`module.json` `menu_icon`) are resolved on the server.
+module tile icons (`module.json` `menu_icon`) are resolved on the server. A tile's icon is drawn in
+the module's `menu_color` (no background); without a valid color, a stable graph-palette color is
+picked from the module name.
 
 !!! warning "Pitfalls"
     - Adding a `loading.tsx` (or a `<Suspense>` around a whole page) brings the 300 ms back.

@@ -204,3 +204,4 @@ nav:
       - "ADR-039: Row-Level Access": adrs/039-row-level-access.md
       - "ADR-040: Diagram Views (WBS/PERT)": adrs/040-diagram-views.md
       - "ADR-041: Risk Analysis": adrs/041-risk-analysis.md
+      - "ADR-047: User Cron Code (WASM)": adrs/047-user-cron-code-wasm.md

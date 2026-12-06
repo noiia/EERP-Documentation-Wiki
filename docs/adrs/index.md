@@ -62,6 +62,7 @@ ADRs are **immutable** once accepted. If a decision is reversed or superseded, a
 | [ADR-039](039-row-level-access.md) | Row-level access on the generic CRUD surface | Accepted | 2026-11-09 |
 | [ADR-040](040-diagram-views.md) | WBS and PERT diagram view modes | Accepted | 2026-11-12 |
 | [ADR-041](041-risk-analysis.md) | Project risk analysis | Accepted | 2026-11-16 |
+| [ADR-047](047-user-cron-code-wasm.md) | User cron code compiled to WASM | Accepted | 2026-12-06 |
 
 ---
 

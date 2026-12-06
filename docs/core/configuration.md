@@ -92,6 +92,8 @@ Each feature mounts only when its keys are set; leaving them empty is valid, not
 | `redis_url`, `redis_ttl_seconds` (60) | the [Redis read cache](query-cache.md) |
 | `smtp_host`, `smtp_port`, `smtp_user`, `smtp_password`, `smtp_from`, `smtp_tls` | outgoing email ([Mail](mail.md)); boot refuses a password over `smtp_tls: none` to a remote host |
 | `cron_log_dir` (`cron_logs`) | where [cron](cron.md) run logs go |
+| `cron_builder_url` | the cron builder that lints and compiles code crons; unset = code crons stay stopped |
+| `cron_max_concurrent` (`4`) | crons running at once per core process |
 
 ## Loading sequence
 

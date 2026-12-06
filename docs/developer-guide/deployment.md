@@ -32,6 +32,7 @@ flowchart LR
     Back -.->|"SMTP"| Mail[("SMTP relay / Mailpit in dev")]
     Back -->|"reports.render"| NATS(("NATS"))
     NATS --> PDF["pdf-service (Chromium)"]
+    Back -.->|"internal cron-build network"| Builder["cron-builder"]
 ```
 
 | Service | Image | Role |
@@ -40,6 +41,7 @@ flowchart LR
 | `core-front` | `ghcr.io/<owner>/eerp-core-front` | Next.js pages and the BFF (holds the session cookie) |
 | `core-back` | `ghcr.io/<owner>/eerp-core` | the Go core, every module compiled in |
 | `pdf-service` | `ghcr.io/<owner>/eerp-pdf-service` | renders reports to PDF (NATS worker pool) |
+| `cron-builder` | `ghcr.io/<owner>/eerp-cron-builder` | lints and compiles code crons to WASM; offline, reachable only by `core-back` on the internal `cron-build` network |
 | `db` | `postgis/postgis:18-3.7` | PostgreSQL 18 with PostGIS; `pg_trgm` installed by the bootstraps |
 | `garage` | `dxflrs/garage` | S3-compatible storage for pictures and attachments |
 | `redis` | `redis` | optional read cache ([ADR-023](../adrs/023-optional-redis-query-cache.md)) |

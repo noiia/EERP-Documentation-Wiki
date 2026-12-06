@@ -1,6 +1,11 @@
 # ADR-017: Background Cron Scheduler Over the Generic CRUD Surface
 
 **Status**: Accepted
+
+!!! note "Superseded in part"
+    [ADR-047](047-user-cron-code-wasm.md): crons may now recur (`schedule` + `timezone`), runs are
+    claimed with `FOR UPDATE SKIP LOCKED`, and a cron may run user Go code compiled to WASM.
+
 **Date**: 2026-08
 
 ---

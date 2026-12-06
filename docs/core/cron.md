@@ -1,48 +1,56 @@
 # Background Cron Scheduler
 
-`core/internal/cron` runs one-shot, permission-checked background actions as a chosen user, with a
-downloadable execution history and a sliding retention window. Unlike the record-anchored services
-in [Record-Anchored Services](record-anchored-services.md), `Cron` and `CronHistory` ride the
-**generic CRUD surface** — that's a deliberate choice, and the reason this module gets List,
-Kanban, Calendar, *and* Graph views for free with no bespoke frontend code. See
-[ADR-017](../adrs/017-cron-scheduler.md) for the full design rationale and the alternatives it
-weighed.
+`core/internal/cron` runs permission-checked background jobs as a chosen user, once or on a
+recurring schedule, with a downloadable execution history and a sliding retention window. A cron
+runs either a **built-in action** (Go compiled into the core) or **user code**: Go written in the
+cron form, compiled to WebAssembly and run in a sandbox.
+
+`Cron` and `CronHistory` ride the **generic CRUD surface**, which gives the module List, Kanban,
+Calendar and Graph views with no bespoke frontend code. See
+[ADR-017](../adrs/017-cron-scheduler.md) for the scheduler's original design and
+[ADR-047](../adrs/047-user-cron-code-wasm.md) for code crons, recurrence and run claiming.
 
 ---
 
 ## Model
 
-```go
-// core/modules/cron — table: cron
-type Cron struct {
-    model.BaseModel
-    Name                  string     `db:"name"`
-    ActionID              string     `db:"action_id"`   // matches a registered Action.ID; not validated at write time
-    ActionCode            string     `db:"action_code"`  // resolved from the registry on POST/PUT, read-only otherwise
-    RunAsUserID           uuid.UUID  `db:"run_as_user_id"`
-    ExecutionDate         *time.Time `db:"execution_date"` // one-shot; cleared to nil after a run
-    HistoryRetentionYears int        `db:"history_retention_years"` // 0/unset = 1-year default
-    Status                string     `db:"status"` // selection field; Kanban's status column
-}
+| Field | Meaning |
+|---|---|
+| `kind` | `action` (a registered Go action) or `code` (user Go code) |
+| `action_id` / `action_code` | the action and its source, resolved from the registry on write (action crons) |
+| `code` | the user's Go source (code crons; writing it needs `cron:code:write`) |
+| `build_status` | `none`, `ok`, `failed` or `stale` — read-only |
+| `build_output`, `built_at` | the last lint/build messages and time — read-only |
+| `schedule` / `timezone` | optional 5-field expression (or `@daily`, `@hourly`…) and IANA zone; empty = one-shot |
+| `execution_date` | the next run |
+| `run_as_user_id` | whose API rights the run has |
+| `status` | `deactivated`, `active`, `stopped` or `archived` |
+| `history_retention_years` | 0/unset = 1 year |
 
-// table: cron_history
-type CronHistory struct {
-    model.BaseModel
-    CronID       uuid.UUID `db:"cron_id"`
-    Failed       bool      `db:"failed"`
-    LogsFilepath string    `db:"logs_filepath"` // local disk, not S3 — see ADR-016
-}
+The compiled module lives in `cron_build` (one live row per cron, with the hash of the source it
+was built from). It is excluded from the generic API and from MCP.
+
+### Status rules
+
+```mermaid
+stateDiagram-v2
+    [*] --> stopped: code cron created (no build)
+    stopped --> active: build succeeds
+    active --> stopped: code edited (build stale)
+    active --> stopped: build fails
+    active --> stopped: action no longer registered
+    active --> deactivated: user
+    deactivated --> active: user (code crons need a good build)
 ```
 
-`Cron` is intentionally **one-shot**, not a recurring interval expression: `ExecutionDate` is
-cleared back to `nil` the moment the scheduler runs it. An action wanting to reschedule itself sets
-a new `ExecutionDate` as an ordinary side effect of its own `Run`.
+A code cron is `active` only with a successful build of its **current** code. A run also checks
+the stored build's source hash against the cron's code and refuses a stale build.
 
-## Registering an action
+## Two kinds of cron
 
-An action is Go code registered from a module's own `cron.go` file, mirroring
-`module.RegisterGoModule`'s established shape — a package-level registry populated by an `init()`
-side effect:
+### Built-in actions
+
+An action is Go code registered from a module's own `cron.go`, from `init()`:
 
 ```go
 // core/modules/<yourmodule>/cron.go
@@ -57,81 +65,120 @@ func init() {
     cron.Register(cron.Action{
         ID:                 "yourmodule.do_thing",
         RequiredPermission: "yourmodule:things:write",
-        Source:             source, // the form's read-only "Code" page always shows the REAL source
-        Run: func(ctx context.Context, env cron.Env) error {
-            // env carries the run-as identity, tenant, and a *orm.DB
-            return nil
-        },
+        Source:             source, // the form's Code page shows the real source
+        Run: func(ctx context.Context, env cron.Env) error { return nil },
     })
 }
 ```
 
-`core/modules/cron/cron.go` is the reference implementation of this pattern, and doubles as the
-concrete answer to "prune old history": it registers `cron.history_retention`, which re-invokes
-the exact sweep the scheduler already performs automatically every tick — so an admin can *also*
-trigger it manually.
+`core/modules/cron/cron.go` (`cron.history_retention`) is the reference implementation.
 
-!!! warning "ActionID is not validated against the registry at write time"
-    An unknown or mistyped `action_id` isn't caught at create/edit time — there's no per-field
-    validation hook on the generic CRUD surface for it. It fails the first time the scheduler tries
-    to run it: a `CronHistory` row is recorded as `Failed`, visible immediately in the Calendar view
-    (colored via `calendarColorField`, see below) and in the run's own log.
+### User code (WASM)
+
+A user holding `cron:code:write` (seeded role `cron_developer`) writes Go in the form, against the
+small `eerp` SDK:
+
+```go
+package main
+
+import "eerp"
+
+func Run(ctx *eerp.Context) error {
+    leads, err := ctx.List("crm", eerp.Query{"page_size": "100"})
+    if err != nil {
+        return err
+    }
+    for _, l := range leads.Data {
+        ctx.Log("lead %v", l["name"])
+    }
+    return nil
+}
+```
+
+`List`, `Get`, `Create`, `Update`, `Delete` and `Call(method, path, query, body)` reach any
+operation MCP admits; `Log` and `fmt.Println` write the run log.
+
+```mermaid
+flowchart LR
+    Form["Cron form<br/>Lint / Build / Execute now"] --> Core["core-back"]
+    Core -->|"POST /build (cron-build network)"| Builder["cron-builder<br/>gofmt · vet · imports · GOOS=wasip1"]
+    Builder -->|".wasm"| Core
+    Core -->|"cron_build row"| DB[("PostgreSQL")]
+    Core --> Runner["Wasmtime sandbox<br/>no files · no env · caps"]
+    Runner -->|"eerp.call (in-process)"| API["API router<br/>as the run-as user"]
+```
+
+- **Building** is a separate, optional service, `tools/cron-builder` (`cron_builder_url`). It holds
+  the Go toolchain, so the core image stays slim and untrusted code never meets the compiler
+  inside the core. In Compose it shares only the internal `cron-build` network with `core-back`:
+  no internet egress, unreachable from the gateway and every other service. Without it, Lint and
+  Build answer 503 and code crons stay `stopped`.
+- **Running** uses a fresh Wasmtime store per run: WASI without preopened directories,
+  environment or arguments; stdout/stderr go to the run log. Memory, time and the number of API
+  calls are capped by the workspace setting `cron.limits` (Settings → Developer → Crons), with hard
+  ceilings in code.
+- **The only way out is the EERP API**, served in-process through the router with a short-lived
+  token for the run-as user — permissions, tenant, field groups, row scope and active modules all
+  apply. Auth, public, webhook, database management, dev seed and MCP routes are unreachable.
+
+!!! warning "Pitfalls"
+    - A new SDK capability must be an API operation, never a host function reaching core internals.
+    - Choosing the run-as user chooses the run's rights: that's why code needs its own permission.
+    - The memory-limit message is read from Go's "out of memory"; a non-Go module hitting the cap
+      reports a plain trap.
 
 ## The scheduler
 
-`Scheduler.Run` (`core/internal/cron/scheduler.go`) polls once a minute — cron's traditional
-granularity — and, each tick:
+`Scheduler` (built in `App.Build`, started by `App.Run`) polls once a minute:
 
 ```mermaid
 flowchart TD
-    Tick["Every 1 minute"] --> Due{"Any Cron with\nExecutionDate <= now?"}
-    Due -- No --> Sweep
-    Due -- Yes --> Perm["PermissionRepository.Has(RunAsUserID's roles, RequiredPermission)"]
-    Perm -- Denied --> Chatter["Post kind:'log' chatter message\non the cron's own record"]
-    Perm -- Granted --> Run["Action.Run(ctx, env)"]
-    Run --> History["Record CronHistory row\n(Failed bool, LogsFilepath)"]
-    Chatter --> History
-    History --> Clear["Clear ExecutionDate"]
-    Clear --> Sweep["SweepHistory —\nhard-delete rows/files\npast HistoryRetentionYears"]
-    Sweep --> Tick
+    Tick["Every minute"] --> Claim["Claim due active crons<br/>FOR UPDATE SKIP LOCKED"]
+    Claim --> Next["Move execution_date to the next occurrence<br/>(nil for a one-shot)"]
+    Next --> Sem["Semaphore: cron_max_concurrent (default 4)"]
+    Sem --> Kind{"kind"}
+    Kind -- action --> Perm["Permission check, then Action.Run"]
+    Kind -- code --> Wasm["Load build, check hash and limits, run WASM"]
+    Perm --> History["CronHistory row + log file"]
+    Wasm --> History
+    History --> Fail{"Failed?"}
+    Fail -- yes --> Notify["Chatter log message on the cron<br/>+ personal notification"]
+    Fail -- no --> Sweep
+    Notify --> Sweep["SweepHistory (retention)"]
 ```
 
-- **Permission-checked, not just authenticated.** A background scheduler has no live HTTP caller to
-  return an error to, so a missing-permission run posts a `kind: "log"` message on the cron's own
-  [chatter](record-anchored-services.md#chatter) feed instead — naming the run-as user, the action,
-  and the missing permission.
-- **Retention is a hard delete.** `SweepHistory` runs on the same ticker as scheduling and actually
-  removes rows and log files past the cron's own `HistoryRetentionYears` (a soft-deleted row would
-  still count as "history" for any measure that matters for reclaiming space).
-- **Every run is a notification.** With the notifier wired (`App.Run`), each run is a `cron`
-  [activity](notifications.md) (indeterminate progress, linking to `/cron/<id>`) visible to the
-  roles holding the `cron` category, and a **failed** run also notifies its run-as user personally.
-- **Logs live on local disk**, under `Config.CronLogDir` — a cron's log is small, workspace-internal
-  text, not user data worth S3's durability guarantees. A multi-instance deployment needs a shared
-  volume for downloads to work from every instance.
+- **Claimed, not just polled.** Two core processes never run the same occurrence, and occurrences
+  missed while the server was down collapse into one run.
+- **Every run is a notification** (`cron` activity linking to `/cron/<id>`); a failed run also
+  notifies its run-as user and posts the reason on the cron's chatter.
+- **Logs live on local disk** under `Config.CronLogDir`; a multi-instance deployment needs a
+  shared volume for downloads from every instance.
+- **Retention is a hard delete** of rows and files past each cron's `history_retention_years`.
 
 ## Routes
 
-Almost everything is fully generic (`/api/v1/cron`, `/api/v1/cron_history`) — permissions
-`cron:cron:*` / `cron_history:cron_history:*` auto-derived. Two hand-mounted exceptions, mirroring
-`crminheritdemo`'s "override only the verb that needs it" posture:
-
-| Method | Route | Why it's not generic |
+| Method | Route | Purpose |
 |---|---|---|
-| `POST`/`PUT` | `/api/v1/cron` | Resolves `action_code` from the registry — the generic handler has no before-write hook for that |
-| `GET` | `/api/v1/cron_history/:id/log` | Streams a run's log file; its permission still derives automatically from the route's existing `:id/action` shape |
+| `POST`/`PUT`/`DELETE` | `/api/v1/cron` | schedule validation, status rules, code permission; delete also drops the build |
+| `POST` | `/api/v1/cron/:id/lint` | check the code, store the messages (409 `BUILD_RUNNING`, 503 without a builder) |
+| `POST` | `/api/v1/cron/:id/build` | compile and store the build; turns `stopped` into `active` |
+| `POST` | `/api/v1/cron/:id/execute` | run now: 202 `{history_id}`, 409 `RUN_RUNNING` |
+| `GET`/`PUT` | `/api/v1/settings/cron` | per-run limits (`settings:cron:*`) |
+| `GET` | `/api/v1/cron_history/:id/log` | download a run's log |
 
-## Frontend: Calendar coloring
+All of them are MCP operations.
 
-"Show a failed cron as red on the Calendar" needed the engine to tint a card from a boolean field's
-value — a capability that didn't exist. Rather than special-case cron inside the Calendar renderer,
-`ViewModeDefaults.calendarColorField?: string` was added as a generic, module-declared hint any
-future entity can reuse (a `true`-valued named boolean field renders its card with a red accent). It
-has no runtime admin-override path, unlike the Kanban/Calendar field pickers in
-[Settings](settings.md) — it's a fixed semantic a module states once.
+## Frontend
+
+The form offers a *Built-in action / Code* choice. Code crons get a monospace editor with line
+numbers that marks the lines Lint/Build reported (widget `text/code`), the schedule in words
+under the schedule field (`text/schedule`), and header buttons **Lint**, **Build** (both need
+`cron:code:write`) and **Execute now**. A failed run shows red on the Calendar through the generic
+`calendarColorField` hint.
 
 ## Related
 
 - [ADR-017: Background Cron Scheduler](../adrs/017-cron-scheduler.md)
-- [Record-Anchored Services](record-anchored-services.md) — the pattern cron deliberately *doesn't* follow, and why
-- [Views & Components → Calendar View](../frontend/views-and-components/calendar-view.md)
+- [ADR-047: User cron code compiled to WASM](../adrs/047-user-cron-code-wasm.md)
+- [Configuration](configuration.md) — `cron_log_dir`, `cron_builder_url`, `cron_max_concurrent`
+- [Notifications](notifications.md)
